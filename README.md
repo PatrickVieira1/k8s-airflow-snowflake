@@ -75,3 +75,95 @@ kubectl get cronjobs
 ```
 
 Airflow: drop `dags/snowflake_load_dag.py` into your Airflow dags folder. The task runs the same loader module.
+
+## Environment setup
+
+You need four things installed: Python 3.10+, Docker, kubectl, and a local Kubernetes cluster. Airflow is optional for local runs.
+
+### 1. Python
+
+```bash
+python3 --version   # 3.10 or newer
+make install        # installs the package plus pytest and ruff
+make test           # sanity check, should pass before anything else
+```
+
+### 2. Docker
+
+Install Docker Desktop (Mac/Windows) or Docker Engine (Linux), then check it is running:
+
+```bash
+docker --version
+docker ps           # should list containers, possibly none, without errors
+make docker-build   # builds database-connector-image
+docker images | grep database-connector
+```
+
+### 3. Local Kubernetes
+
+Easiest options, pick one:
+
+```bash
+# kind: cluster inside Docker, fast to start and delete
+brew install kind kubectl        # or your package manager
+kind create cluster --name snowflake-loader
+kubectl cluster-info
+
+# minikube: VM based, heavier, good dashboard
+brew install minikube kubectl
+minikube start
+kubectl cluster-info
+```
+
+Load the image into the cluster, local clusters cannot pull from your Docker daemon by default:
+
+```bash
+kind load docker-image database-connector-image:latest --name snowflake-loader
+# or with minikube:
+minikube image load database-connector-image:latest
+```
+
+### 4. Credentials
+
+Copy the secret template, fill in real Snowflake values, apply it. Never commit the filled file.
+
+```bash
+cp k8s/secret.example.yaml k8s/secret.yaml   # edit values, gitignored
+kubectl apply -f k8s/secret.yaml
+kubectl get secret snowflake-credentials
+```
+
+### 5. Run it
+
+```bash
+kubectl apply -f k8s/cronjob.yaml
+kubectl get cronjobs                 # schedule and last run
+kubectl create job --from=cronjob/snowflake-loader snowflake-loader-manual
+kubectl get pods                     # watch the pod run and complete
+kubectl logs job/snowflake-loader-manual
+```
+
+The manual job is the fastest way to test without waiting for the schedule.
+
+### 6. Airflow (optional)
+
+```bash
+pip install "apache-airflow==2.9.*"
+export AIRFLOW_HOME=~/airflow
+airflow standalone                   # UI at http://localhost:8080
+cp dags/snowflake_load_dag.py $AIRFLOW_HOME/dags/
+```
+
+Enable the `snowflake_load` DAG in the UI and trigger it manually for a first run.
+
+### Keeping it running
+
+- The CronJob lives in the cluster, so the cluster has to stay up. On a laptop that means Docker Desktop or minikube running. For real use this belongs on a managed cluster (EKS, GKE, AKS) where nodes do not sleep when you close the lid.
+- Check health: `kubectl get cronjobs,pods` and `kubectl describe cronjob snowflake-loader`.
+- Clean up when done: `kind delete cluster --name snowflake-loader` or `minikube stop`.
+
+### Troubleshooting
+
+- `ImagePullBackOff`: the image is not in the cluster. Re-run the kind/minikube image load step.
+- Pod completes but nothing in Snowflake: check `kubectl logs` for the job, usually wrong account identifier format. Snowflake account looks like `xy12345.us-east-1` or your org-account name.
+- Secret not found: apply the secret before the cronjob, same namespace.
