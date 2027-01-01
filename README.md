@@ -1,34 +1,77 @@
-# Working around using some technologies
+# k8s-airflow-snowflake
 
-Welcome to the **k8s-airflow-snowflake** project, a powerful integration of Kubernetes, Apache Airflow, and Snowflake designed to streamline data workflows and enhance data processing capabilities. This project harnesses the strengths of these technologies to provide a robust, scalable, and efficient solution for data orchestration and analytics tasks.
+A small scheduled loader: Airflow triggers the job, Kubernetes runs it as a CronJob, Python inserts into Snowflake. I built this to learn how the three pieces fit together, and to have a template I can reuse when a pipeline needs to run on a cluster instead of a laptop.
 
-## Overview
+## Architecture
 
-The **k8s-airflow-snowflake** project combines the following key components:
+```mermaid
+flowchart LR
+    A[Airflow DAG<br/>snowflake_load, daily] -->|triggers| B[Kubernetes CronJob<br/>snowflake-loader]
+    B --> C[Container<br/>python -m snowflake_loader.loader]
+    C -->|reads credentials| D[K8s Secret<br/>snowflake-credentials]
+    C -->|INSERT| E[(Snowflake<br/>SAMPLE_DATA)]
+```
 
-1. **Kubernetes (K8s):** Kubernetes is an open-source container orchestration platform that automates the deployment, scaling, and management of containerized applications. In this project, Kubernetes serves as the foundation for managing and orchestrating the execution of tasks and workflows.
+## How a run flows
 
-2. **Apache Airflow:** Apache Airflow is a platform to programmatically author, schedule, and monitor workflows. With its rich library of operators and integrations, Airflow enables the creation of complex data pipelines with ease. In this project, Airflow is utilized for defining and orchestrating data workflows.
+```mermaid
+sequenceDiagram
+    participant Airflow
+    participant K8s as Kubernetes
+    participant Loader as snowflake_loader
+    participant SF as Snowflake
+    Airflow->>K8s: schedule fires (daily)
+    K8s->>Loader: start container, inject Secret as env vars
+    Loader->>SF: connect (warehouse COMPUTE_WH)
+    Loader->>SF: INSERT INTO SAMPLE_DATA
+    SF-->>Loader: commit ok
+    Loader-->>K8s: exit 0, pod completes
+```
 
-3. **Snowflake:** Snowflake is a cloud-based data warehousing platform that provides scalable and performant storage and analytics capabilities. With its unique architecture and features, Snowflake offers a powerful solution for storing and analyzing large volumes of data. In this project, Snowflake serves as the data warehouse for storing and processing data.
+## Structure
 
-## Key Features
+```
+src/snowflake_loader/
+    config.py    SnowflakeConfig, reads credentials from env
+    loader.py    connect, insert, main
+dags/
+    snowflake_load_dag.py   Airflow DAG, daily schedule
+k8s/
+    cronjob.yaml            runs the loader on a schedule
+    secret.example.yaml     credential template, copy and fill in
+tests/
+    test_config.py
+Dockerfile
+pyproject.toml
+Makefile
+```
 
-- **Seamless Integration:** The project seamlessly integrates Kubernetes, Apache Airflow, and Snowflake to provide a unified platform for data orchestration and analytics.
-- **Scalability:** Leveraging the scalability of Kubernetes and Snowflake, the project can handle large-scale data processing tasks efficiently.
-- **Flexibility:** Apache Airflow's flexible workflow definition allows for the creation of custom data pipelines tailored to specific business requirements.
-- **Monitoring and Management:** The project includes monitoring and management capabilities, allowing users to track the progress of workflows and manage resources effectively.
+## Design choices
 
-## Use Cases
+- CronJob, not Deployment. The first version used a Deployment, which is wrong for a batch insert: a Deployment keeps a pod alive forever. A CronJob runs, finishes, and goes away.
+- Credentials come from a Kubernetes Secret, injected as environment variables. Nothing sensitive in the image or in git.
+- The loader is a plain Python package with a main guard, so Airflow, Kubernetes and a local terminal all run the exact same code path.
+- Config is a frozen dataclass built from env vars. Missing variables fail fast with a clear error instead of a confusing Snowflake auth failure.
 
-- **ETL (Extract, Transform, Load) Pipelines:** Automate the extraction, transformation, and loading of data from various sources into Snowflake for analysis.
-- **Data Analytics:** Perform advanced analytics and data processing tasks on large datasets stored in Snowflake.
-- **Scheduled Jobs:** Schedule and execute routine data tasks, such as data backups, data synchronization, and report generation.
+## How to run
 
-## Env file
+Local:
 
-    USERNAME=your_username
-    PASSWORD=your_password
-    ACCOUNT=your_account
-    DATABASE=your_database
-    SCHEMA=your_schema
+```bash
+make install
+export SNOWFLAKE_USER=... SNOWFLAKE_PASSWORD=... SNOWFLAKE_ACCOUNT=...
+export SNOWFLAKE_DATABASE=... SNOWFLAKE_SCHEMA=...
+python -m snowflake_loader.loader
+make test
+```
+
+On Kubernetes:
+
+```bash
+make docker-build
+# edit k8s/secret.example.yaml with real values first, do not commit them
+make k8s-apply
+kubectl get cronjobs
+```
+
+Airflow: drop `dags/snowflake_load_dag.py` into your Airflow dags folder. The task runs the same loader module.

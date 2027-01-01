@@ -1,0 +1,17 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: snowflake-loader
+spec:
+  schedule: "0 6 * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: snowflake-loader
+              image: database-connector-image:latest
+              envFrom:
+                - secretRef:
+                    name: snowflake-credentials
