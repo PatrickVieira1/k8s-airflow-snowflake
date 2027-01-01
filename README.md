@@ -4,29 +4,11 @@ A small scheduled loader: Airflow triggers the job, Kubernetes runs it as a Cron
 
 ## Architecture
 
-```mermaid
-flowchart TD
-    A["Airflow DAG<br/>daily schedule"] -->|triggers| B["Kubernetes CronJob"]
-    B --> C["Container<br/>snowflake_loader"]
-    D["K8s Secret<br/>credentials"] --> C
-    C -->|INSERT| E[("Snowflake<br/>SAMPLE_DATA")]
-```
+![Architecture](assets/architecture.svg)
 
 ## How a run flows
 
-```mermaid
-sequenceDiagram
-    participant Airflow
-    participant K8s as Kubernetes
-    participant Loader as snowflake_loader
-    participant SF as Snowflake
-    Airflow->>K8s: schedule fires (daily)
-    K8s->>Loader: start container, inject Secret as env vars
-    Loader->>SF: connect (warehouse COMPUTE_WH)
-    Loader->>SF: INSERT INTO SAMPLE_DATA
-    SF-->>Loader: commit ok
-    Loader-->>K8s: exit 0, pod completes
-```
+![Run flow](assets/run-flow.svg)
 
 ## Structure
 
